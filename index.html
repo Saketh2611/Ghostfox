@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#111315" />
+    <title>GhostFox</title>
+  </head>
+  <body>
+    <main class="app">
+      <header class="topbar" data-tauri-drag-region>
+        <div class="brand" data-tauri-drag-region>
+          <span class="brand-mark" aria-hidden="true">g</span>
+          <span class="brand-name">ghostfox</span>
+          <span class="status"><i id="status-light"></i><span id="status-text">Starting</span></span>
+        </div>
+        <div class="window-actions">
+          <button id="settings-toggle" class="icon-button" aria-label="Settings" title="Settings">⚙</button>
+          <button id="collapse-toggle" class="icon-button" aria-label="Toggle conversation" title="Toggle conversation">⌄</button>
+          <button id="close-window" class="icon-button close-button" aria-label="Close">×</button>
+        </div>
+      </header>
+
+      <section id="conversation" class="conversation" aria-live="polite"></section>
+
+      <form id="task-form" class="composer">
+        <label class="sr-only" for="task-input">Describe a browser task</label>
+        <textarea id="task-input" rows="1" placeholder="Ask GhostFox to do something in your browser…" required></textarea>
+        <button id="send-button" class="send-button" type="submit" aria-label="Run task">↑</button>
+      </form>
+
+      <div id="settings-overlay" class="overlay" hidden>
+        <form id="settings-form" class="settings-card">
+          <div class="settings-heading">
+            <div>
+              <p class="eyebrow">FIRST-RUN SETUP</p>
+              <h1>Connect GhostFox</h1>
+              <p class="muted">Keys are stored in the Windows credential store. GhostFox starts Selenium-managed Chrome with this profile and proxy.</p>
+            </div>
+            <button type="button" id="settings-close" class="icon-button" aria-label="Close settings">×</button>
+          </div>
+          <label>
+            Groq API key
+            <input id="groq-key" type="password" autocomplete="off" placeholder="Paste key, or leave blank to keep saved key" />
+          </label>
+          <label>
+            Gemini API key
+            <input id="gemini-key" type="password" autocomplete="off" placeholder="Paste key, or leave blank to keep saved key" />
+          </label>
+          <div class="key-status"><span id="groq-key-status">Groq not configured</span><span id="gemini-key-status">Gemini not configured</span></div>
+          <label>
+            Browser profile name
+            <input id="browser-profile" type="text" autocomplete="off" placeholder="default" maxlength="40" required />
+          </label>
+          <label>
+            Proxy URL <span class="label-hint">(optional: http://, https://, socks5://)</span>
+            <input id="proxy-url" type="text" autocomplete="off" placeholder="socks5://127.0.0.1:9050" />
+          </label>
+          <p class="form-error" id="settings-error" role="alert"></p>
+          <div class="settings-footer">
+            <span class="muted">First use installs Selenium and its browser driver; internet access is required.</span>
+            <button class="save-button" type="submit">Save settings</button>
+          </div>
+        </form>
+      </div>
+    </main>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
+
