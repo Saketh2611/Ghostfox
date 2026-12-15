@@ -7,11 +7,11 @@ use std::{
     io::{BufRead, BufReader, Write},
     path::{Path, PathBuf},
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     thread,
     time::{Duration, Instant},
 };
-use tauri::State;
+use tauri::{Manager, State};
 
 const APP_NAME: &str = "GhostFox";
 const MCP_SERVER_SOURCE: &str = include_str!("../../mcp_server.py");
@@ -25,6 +25,8 @@ const MAX_TOOL_ROUNDS: usize = 8;
 struct McpConfig {
     command: String,
     args: Vec<String>,
+    // Carries proxy credentials to the Selenium server without putting them on the command line.
+    env: Vec<(String, String)>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -33,6 +35,8 @@ struct BrowserConfig {
     profile: String,
     #[serde(default)]
     proxy: String,
+    #[serde(default)]
+    proxy_username: String,
 }
 
 impl Default for BrowserConfig {
@@ -40,6 +44,7 @@ impl Default for BrowserConfig {
         Self {
             profile: default_profile_name(),
             proxy: String::new(),
+            proxy_username: String::new(),
         }
     }
 }
@@ -66,6 +71,9 @@ struct SettingsInput {
     gemini_api_key: Option<String>,
     browser_profile: String,
     proxy: String,
+    #[serde(default)]
+    proxy_username: String,
+    proxy_password: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -74,6 +82,9 @@ struct SettingsView {
     gemini_configured: bool,
     browser_profile: String,
     proxy: String,
+    proxy_username: String,
+    // The password itself is never sent back to the UI.
+    proxy_password_configured: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -115,6 +126,7 @@ impl McpClient {
 
         let mut child = Command::new(&config.command)
             .args(&config.args)
+            .envs(config.env.iter().map(|(key, value)| (key.as_str(), value.as_str())))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -249,7 +261,8 @@ impl McpClient {
     }
 }
 
-struct McpState(Mutex<Option<McpClient>>);
+#[derive(Clone)]
+struct McpState(Arc<Mutex<Option<McpClient>>>);
 
 #[tauri::command]
 fn get_settings() -> Result<SettingsView, String> {
@@ -261,9 +274,15 @@ fn save_settings(input: SettingsInput) -> Result<SettingsView, String> {
     save_app_settings(input).map_err(|error| error.to_string())
 }
 
+// Async so the work runs off the main thread; a synchronous command would freeze
+// the window for the whole duration of an LLM + browser run.
 #[tauri::command]
-fn run_task(messages: Vec<Message>, state: State<'_, McpState>) -> Result<String, String> {
-    run_assistant_task(messages, &state).map_err(|error| error.to_string())
+async fn run_task(messages: Vec<Message>, state: State<'_, McpState>) -> Result<String, String> {
+    let shared = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || run_assistant_task(messages, &shared))
+        .await
+        .map_err(|error| error.to_string())?
+        .map_err(|error| error.to_string())
 }
 
 fn app_config_path() -> Result<PathBuf> {
@@ -315,6 +334,8 @@ fn settings_view() -> Result<SettingsView> {
         gemini_configured: read_key("gemini")?.is_some(),
         browser_profile: config.browser.profile,
         proxy: config.browser.proxy,
+        proxy_username: config.browser.proxy_username,
+        proxy_password_configured: read_key("proxy")?.is_some(),
     })
 }
 
@@ -332,8 +353,29 @@ fn save_app_settings(input: SettingsInput) -> Result<SettingsView> {
     }
 
     let proxy = input.proxy.trim();
+    let proxy_username = if proxy.is_empty() {
+        ""
+    } else {
+        input.proxy_username.trim()
+    };
+    let proxy_password = input
+        .proxy_password
+        .as_deref()
+        .map(str::trim)
+        .filter(|password| !password.is_empty());
     if !proxy.is_empty() {
         validate_proxy(proxy)?;
+        if (!proxy_username.is_empty() || proxy_password.is_some())
+            && !proxy.starts_with("socks5://")
+        {
+            bail!("Proxy usernames and passwords are only supported with socks5:// proxies.");
+        }
+    }
+    if proxy_password.is_some() && proxy_username.is_empty() {
+        bail!("Enter a proxy username to go with the proxy password.");
+    }
+    if proxy_username.len() > 255 {
+        bail!("The proxy username must be 255 characters or fewer.");
     }
 
     if let Some(key) = input.groq_api_key.as_ref() {
@@ -345,12 +387,16 @@ fn save_app_settings(input: SettingsInput) -> Result<SettingsView> {
     if read_key("groq")?.is_none() && read_key("gemini")?.is_none() {
         bail!("Enter at least one Groq or Gemini API key.");
     }
+    if !proxy.is_empty() {
+        store_key("proxy", proxy_password.map(str::to_string))?;
+    }
 
     let path = app_config_path()?;
     let config = AppConfig {
         browser: BrowserConfig {
             profile: profile.to_string(),
             proxy: proxy.to_string(),
+            proxy_username: proxy_username.to_string(),
         },
     };
     fs::write(&path, serde_json::to_vec_pretty(&config)?)
@@ -364,6 +410,19 @@ fn validate_proxy(proxy: &str) -> Result<()> {
         .any(|scheme| proxy.starts_with(scheme) && proxy.len() > scheme.len());
     if !has_supported_scheme {
         bail!("Proxy must use http://, https://, or socks5://");
+    }
+    let (_, rest) = proxy
+        .split_once("://")
+        .context("Proxy must use http://, https://, or socks5://")?;
+    if rest.contains('@') {
+        bail!("Enter proxy credentials in the username and password fields, not in the URL.");
+    }
+    let (host, port) = rest
+        .trim_end_matches('/')
+        .rsplit_once(':')
+        .context("Proxy URL must include a port, for example socks5://127.0.0.1:9050")?;
+    if host.is_empty() || port.parse::<u16>().is_err() {
+        bail!("Proxy URL must include a host and a numeric port, for example socks5://127.0.0.1:9050");
     }
     Ok(())
 }
@@ -384,13 +443,25 @@ fn prepare_mcp_config(browser: &BrowserConfig) -> Result<McpConfig> {
         "--profile-dir".to_string(),
         profile_dir.to_string_lossy().to_string(),
     ];
+    let mut env = Vec::new();
     if !browser.proxy.is_empty() {
         args.push("--proxy".to_string());
         args.push(browser.proxy.clone());
+        if !browser.proxy_username.is_empty() {
+            env.push((
+                "GHOSTFOX_PROXY_USERNAME".to_string(),
+                browser.proxy_username.clone(),
+            ));
+            env.push((
+                "GHOSTFOX_PROXY_PASSWORD".to_string(),
+                read_key("proxy")?.unwrap_or_default(),
+            ));
+        }
     }
     Ok(McpConfig {
         command: python.to_string_lossy().to_string(),
         args,
+        env,
     })
 }
 
@@ -837,15 +908,24 @@ fn run_gemini(
 }
 
 fn main() {
-    tauri::Builder::default()
-        .manage(McpState(Mutex::new(None)))
+    let app = tauri::Builder::default()
+        .manage(McpState(Arc::new(Mutex::new(None))))
         .invoke_handler(tauri::generate_handler![
             get_settings,
             save_settings,
             run_task
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running GhostFox");
+        .build(tauri::generate_context!())
+        .expect("error while building GhostFox");
+
+    app.run(|app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            // Dropping the client asks the Selenium server to quit and closes its Chrome.
+            if let Ok(mut guard) = app_handle.state::<McpState>().0.lock() {
+                guard.take();
+            }
+        }
+    });
 }
 
 #[cfg(all(test, target_os = "windows"))]
