@@ -33,9 +33,17 @@ function addMessage(role, text) {
   return body;
 }
 
+function renderProxyPasswordStatus(settings) {
+  document.querySelector("#proxy-password-status").textContent = settings.proxy_password_configured
+    ? "Proxy password saved"
+    : "No proxy password saved";
+}
+
 async function showSettings(settings) {
   document.querySelector("#browser-profile").value = settings.browser_profile || "default";
   document.querySelector("#proxy-url").value = settings.proxy || "";
+  document.querySelector("#proxy-username").value = settings.proxy_username || "";
+  renderProxyPasswordStatus(settings);
   document.querySelector("#groq-key-status").textContent = settings.groq_configured
     ? "Groq key saved"
     : "Groq not configured";
@@ -119,16 +127,21 @@ settingsForm.addEventListener("submit", async (event) => {
   const input = {
     browser_profile: document.querySelector("#browser-profile").value.trim(),
     proxy: document.querySelector("#proxy-url").value.trim(),
+    proxy_username: document.querySelector("#proxy-username").value.trim(),
   };
   const groqKey = document.querySelector("#groq-key").value.trim();
   const geminiKey = document.querySelector("#gemini-key").value.trim();
+  const proxyPassword = document.querySelector("#proxy-password").value;
   if (groqKey) input.groq_api_key = groqKey;
   if (geminiKey) input.gemini_api_key = geminiKey;
+  if (proxyPassword) input.proxy_password = proxyPassword;
 
   try {
     const settings = await invoke("save_settings", { input });
     document.querySelector("#groq-key").value = "";
     document.querySelector("#gemini-key").value = "";
+    document.querySelector("#proxy-password").value = "";
+    renderProxyPasswordStatus(settings);
     document.querySelector("#groq-key-status").textContent = settings.groq_configured
       ? "Groq key saved"
       : "Groq not configured";

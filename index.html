@@ -56,6 +56,15 @@
             Proxy URL <span class="label-hint">(optional: http://, https://, socks5://)</span>
             <input id="proxy-url" type="text" autocomplete="off" placeholder="socks5://127.0.0.1:9050" />
           </label>
+          <label>
+            Proxy username <span class="label-hint">(socks5:// only, leave blank if none)</span>
+            <input id="proxy-username" type="text" autocomplete="off" maxlength="255" />
+          </label>
+          <label>
+            Proxy password
+            <input id="proxy-password" type="password" autocomplete="off" placeholder="Paste password, or leave blank to keep saved password" />
+          </label>
+          <div class="key-status"><span id="proxy-password-status">No proxy password saved</span></div>
           <p class="form-error" id="settings-error" role="alert"></p>
           <div class="settings-footer">
             <span class="muted">First use installs Selenium and its browser driver; internet access is required.</span>
